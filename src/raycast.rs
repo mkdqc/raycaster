@@ -9,15 +9,15 @@ pub struct RaycastCamera {
 }
 
 pub struct RayHit<'a> {
-    pub pos: Vec2,
+    pub hit_pos: Vec2,
     pub perp_wall_dist: f32,
     pub tile: &'a Tile,
     pub tile_side: TileSides,
 }
 
 impl RaycastCamera {
-    pub fn new(orientation: Vec2, fov: u32, n_rays: u32) -> Self {
-        let half_plane = (fov as f32).tan();
+    pub fn new(orientation: Vec2, fov: f32, n_rays: u32) -> Self {
+        let half_plane = (fov / 2.0).tan();
         Self {
             orientation,
             half_plane,
@@ -27,6 +27,10 @@ impl RaycastCamera {
 
     pub fn n_rays(&self) -> u32 {
         self.n_rays
+    }
+
+    pub fn half_plane(&self) -> f32 {
+        self.half_plane
     }
 
     pub fn orientation(&self) -> Vec2 {
@@ -55,8 +59,7 @@ impl RaycastCamera {
             let ray_dir = {
                 let camera_x = (2.0 * ray_i as f32 / self.n_rays as f32 - 1.0) * self.half_plane;
 
-                let plane =
-                    self.orientation + self.orientation.rotated_90_degrees_clockwise() * camera_x;
+                let plane = self.orientation.rotated_90_degrees_clockwise() * camera_x;
                 self.orientation + plane
             };
 
@@ -116,9 +119,7 @@ fn raycast<'a>(
             }
         };
 
-        let tile = tilemap
-            .get_tile_from_world_coords(map_coords)
-            .expect("Out of bounds");
+        let tile = tilemap.get_tile_from_world_coords(map_coords)?;
 
         let perp_wall_dist = match tile_side {
             TileSides::H => side.x - d_x * TileMap::TILE_SIZE,
@@ -126,6 +127,7 @@ fn raycast<'a>(
         };
         let wall_x = origin.x + perp_wall_dist * ray_dir.x;
         let wall_y = origin.y + perp_wall_dist * ray_dir.y;
+        let hit_pos = Vec2::new(wall_x, wall_y);
 
         if predicate(tile) {
             // break Some(Vec2::new(wall_x, wall_y));
@@ -133,7 +135,7 @@ fn raycast<'a>(
                 tile,
                 perp_wall_dist,
                 tile_side,
-                pos: Vec2::new(wall_x, wall_y),
+                hit_pos,
             });
         }
     }

@@ -59,7 +59,7 @@ impl GameWorld {
         pos_x /= world_size_x;
         pos_y /= world_size_y;
 
-        //pos_y = 1.0 - pos_y; // flip y axis
+        pos_y = 1.0 - pos_y; // flip y axis
 
         pos_x *= viewport.w as f64;
         pos_y *= viewport.h as f64;
@@ -80,16 +80,11 @@ impl GameWorld {
             if keyboard_handler.is_scancode_pressed(Scancode::A) {
                 input_direction += self
                     .player
-                    .ray_camera
                     .orientation()
                     .rotated_90_degrees_counterclockwise();
             }
             if keyboard_handler.is_scancode_pressed(Scancode::D) {
-                input_direction += self
-                    .player
-                    .ray_camera
-                    .orientation()
-                    .rotated_90_degrees_clockwise();
+                input_direction += self.player.orientation().rotated_90_degrees_clockwise();
             }
             input_direction.normalized().unwrap_or(Vec2::new(0.0, 0.0))
         };
@@ -97,26 +92,12 @@ impl GameWorld {
 
         // Rotation
         if keyboard_handler.is_scancode_pressed(Scancode::Left) {
-            let mut angle = self.player.camera.y.atan2(self.player.camera.x);
-            angle += PI / 2.0 * delta_t;
-            self.player.camera = Vec2::new(angle.cos(), angle.sin());
-
             // ------ //
-            self.player
-                .ray_camera
-                .rotate_anticlockwise(PI / 2.0 * delta_t);
+            self.player.rotate_counterclockwise(PI / 2.0 * delta_t);
         }
         if keyboard_handler.is_scancode_pressed(Scancode::Right) {
-            let mut angle = self.player.camera.y.atan2(self.player.camera.x);
-            angle -= PI / 2.0 * delta_t;
-            self.player.camera = Vec2::new(angle.cos(), angle.sin());
-
             // ------ //
-            self.player.ray_camera.rotate_clockwise(PI / 2.0 * delta_t);
-        }
-
-        if keyboard_handler.is_scancode_pressed(Scancode::V) {
-            println!("{:?}", self.player.ray_camera.orientation());
+            self.player.rotate_clockwise(PI / 2.0 * delta_t);
         }
 
         self.player.update(delta_t);
@@ -130,14 +111,15 @@ impl GameWorld {
         canvas.clear();
 
         for (index, tile) in self.tilemap.iter().enumerate() {
-            let tile_pos = self.tilemap.get_tile_pos(index);
+            let tile_topleft =
+                self.tilemap.get_tile_pos(index) + Vec2::new(0.0, TileMap::TILE_SIZE);
 
             let margin = Vec2::new(5.0, 5.0);
 
-            let top_left_vw = self.project(tile_pos, viewport) + margin;
+            let top_left_vw = self.project(tile_topleft, viewport) + margin;
             let tile_dimensions_vw = {
                 let bottom_right_vw = self.project(
-                    tile_pos + Vec2::new(TileMap::TILE_SIZE, TileMap::TILE_SIZE),
+                    tile_topleft + Vec2::new(TileMap::TILE_SIZE, -TileMap::TILE_SIZE),
                     viewport,
                 );
 
@@ -177,37 +159,39 @@ impl GameWorld {
 
         let ray_collisions =
             self.player
-                .ray_camera
+                .ray_camera()
                 .cast(self.player.pos(), &self.tilemap, |tile| {
                     !matches!(tile, Tile::Air)
                 });
 
         for pos in ray_collisions {
             canvas
-                .draw_point(self.project(pos.pos, viewport).into_sdl_point())
+                .draw_point(self.project(pos.hit_pos, viewport).into_sdl_point())
                 .expect("Could not draw point");
         }
     }
 
     pub fn draw_raycast_dda<T: RenderTarget>(&self, canvas: &mut Canvas<T>) {
         let viewport = canvas.viewport();
+        let viewport_width = viewport.w as f32;
+        let viewport_height = viewport.h as f32;
 
         canvas.set_draw_color(Color::BLACK);
         canvas.clear();
 
         let ray_collisions =
             self.player
-                .ray_camera
+                .ray_camera()
                 .cast(self.player.pos(), &self.tilemap, |tile| {
                     !matches!(tile, Tile::Air)
                 });
 
-        let ray_width = (viewport.w as u32 / self.player.ray_camera.n_rays()) as f32;
-        let viewport_height = viewport.h as f32;
+        let ray_width = viewport_width / self.player.ray_camera().n_rays() as f32;
+        let focal_length = (viewport.w as f32 / 2.0) / self.player.ray_camera().half_plane();
         for (
             index,
             RayHit {
-                pos: _,
+                hit_pos,
                 perp_wall_dist,
                 tile_side,
                 tile,
@@ -215,12 +199,14 @@ impl GameWorld {
         ) in ray_collisions.enumerate()
         {
             let index = index as f32;
-            let wall_height = 3.0 * (viewport_height) / perp_wall_dist;
+            let wall_height = focal_length * TileMap::TILE_SIZE / perp_wall_dist;
 
+            let rect_x = index * ray_width;
+            let rect_y = viewport_height / 2.0 - wall_height / 2.0;
             let rect = sdl3::rect::Rect::new(
-                (index * ray_width) as i32,
-                (viewport_height / 2.0 - wall_height / 2.0) as i32,
-                ray_width as u32,
+                rect_x as i32,
+                rect_y as i32,
+                ray_width.ceil() as u32,
                 wall_height as u32,
             );
 
@@ -239,7 +225,10 @@ impl GameWorld {
                 Tile::Air => panic!("Ray collided with an air tile?????"),
             };
 
-            let dist_shading = 1.0 - (perp_wall_dist / (TileMap::TILE_SIZE * 19.5)).clamp(0.0, 1.0);
+            let dist = hit_pos - self.player.pos();
+            let dist = Vec2::new(dist.x, dist.y).mag();
+            let dist_shading = (1.0 - dist / (TileMap::TILE_SIZE * 5.5)).clamp(0.0, 1.0);
+
             let color = Color::RGB(
                 (color.r as f32 * dist_shading * axis_shading) as u8,
                 (color.g as f32 * dist_shading * axis_shading) as u8,

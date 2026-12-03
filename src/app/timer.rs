@@ -36,6 +36,7 @@ impl Timer {
         }
 
         let frametime_s = self.hz_s().recip();
+        // inf.recip() is 0.0????? they cooked
 
         let elapsed_time_s = (Instant::now() - self.last_instant.get()).as_secs_f32();
 

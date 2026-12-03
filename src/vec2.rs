@@ -15,10 +15,6 @@ impl Vec2 {
         sdl3::rect::Point::new(self.x as i32, self.y as i32)
     }
 
-    pub fn into_u32(self) -> speedy2d::dimen::Vector2<u32> {
-        speedy2d::dimen::Vector2::new(self.x as u32, self.y as u32)
-    }
-
     pub fn mag_sq(&self) -> f32 {
         self.x * self.x + self.y * self.y
     }

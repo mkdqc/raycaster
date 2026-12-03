@@ -1,7 +1,7 @@
 use std::fs;
 
 use anyhow::Context;
-use speedy2d::color::Color;
+use sdl3::pixels::Color;
 
 use crate::vec2::Vec2;
 
@@ -58,7 +58,7 @@ impl std::convert::From<Color> for Tile {
 }
 
 impl TileMap {
-    pub const TILE_SIZE: f32 = 10.0; // TODO: Different tilemaps should be able to have different sides
+    pub const TILE_SIZE: f32 = 50.0; // TODO: Different tilemaps should be able to have different sides
 
     pub fn new(tiles: Vec<Tile>, dimensions: (u32, u32)) -> Self {
         assert!(dimensions.0 != 0 && dimensions.1 != 0);
@@ -121,7 +121,11 @@ impl TileMap {
             .context("Invalid B value")?
             / maximum_color_value;
 
-            tiles.push(Tile::from(Color::from_rgb(r, g, b)));
+            tiles.push(Tile::from(Color::RGB(
+                (r * 255.0) as u8,
+                (g * 255.0) as u8,
+                (b * 255.0) as u8,
+            )));
         }
 
         Ok(TileMap::new(tiles, (width, height)))

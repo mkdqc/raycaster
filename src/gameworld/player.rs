@@ -8,26 +8,23 @@ use crate::gameworld::RaycastCamera;
 pub struct Player {
     pos: Vec2,
     pub velocity: Vec2,
-    pub camera: Vec2,
-    pub ray_camera: RaycastCamera,
+    ray_camera: RaycastCamera,
 }
 
 impl Player {
-    pub const SPEED: f32 = 30.0;
+    pub const SPEED: f32 = 75.0;
 
     pub fn new(player_spawn: Vec2) -> Self {
         log::debug!("Spawning player at {player_spawn:?}");
-        const FOV: f32 = PI / 2.0;
-        pub const N_RAYS: i32 = 600;
+        const FOV: f32 = PI / 3.0;
+        pub const N_RAYS: i32 = 500;
 
         let pos = player_spawn;
         let velocity = Vec2::new(0.0, 0.0);
-        let camera_orientation = Vec2::new(0.0, -1.0);
-        let ray_camera = RaycastCamera::new(camera_orientation, FOV as u32, N_RAYS as u32);
+        let ray_camera = RaycastCamera::new(Vec2::new(0.0, -1.0), FOV, N_RAYS as u32);
 
         Self {
             pos,
-            camera: camera_orientation,
             velocity,
             ray_camera,
         }
@@ -39,6 +36,10 @@ impl Player {
 
     pub fn orientation(&self) -> Vec2 {
         self.ray_camera.orientation()
+    }
+
+    pub fn ray_camera(&self) -> &RaycastCamera {
+        &self.ray_camera
     }
 
     pub fn apply_force(&mut self, force: Vec2) {
@@ -56,20 +57,4 @@ impl Player {
         self.pos += self.velocity * delta_t;
         self.velocity = Vec2::new(0.0, 0.0);
     }
-
-    // pub fn cast<'t>(&self, tilemap: &'t TileMap) -> impl Iterator<Item = RayHitAngle<'t>> {
-    //     (0..=Player::N_RAYS).map(|ray_i| {
-    //         let camera_x = 2.0 * ray_i as f32 / Player::N_RAYS as f32 - 1.0;
-    //         let player_angle = self.camera.y.atan2(self.camera.x);
-    //         let angle = player_angle + (-camera_x * (Player::FOV / 2.0).tan()).atan();
-
-    //         let direction_vector = Vec2::new(angle.cos(), angle.sin());
-
-    //         tilemap
-    //             .cast_angle(self.position, direction_vector, |tile| {
-    //                 !matches!(tile, Tile::O)
-    //             })
-    //             .expect("more raycasting bullshit")
-    //     })
-    // }
 }
