@@ -1,159 +1,19 @@
-use speedy2d::Graphics2D;
-use speedy2d::color::Color;
-use speedy2d::dimen::Vec2 as ScreenVec2;
-use speedy2d::dimen::Vector2;
-use speedy2d::shape::Rectangle;
-use speedy2d::window::{VirtualKeyCode, WindowHelper};
-use std::f32::consts::PI;
+mod player;
+mod tilemap;
 
-use crate::app::KeyboardHandler;
-use crate::app::Mouse;
+pub use player::Player;
+use sdl3::pixels::Color;
+use sdl3::rect::Rect;
+use sdl3::render::Canvas;
+use sdl3::render::RenderTarget;
+pub use tilemap::{Tile, TileMap, TileSides};
+
+use crate::raycast::{RayHit, RaycastCamera};
 use crate::vec2::Vec2;
 
-mod player;
-pub use player::Player;
+use std::f32::consts::PI;
 
-mod tilemap;
-use tilemap::{Tile, TileMap, TileSides};
-
-// pub struct RayHitAngle<'a> {
-//     pos: Vec2,
-//     dist: f32,
-//     tile: &'a Tile,
-//     side: TileSides,
-// }
-
-#[derive(Debug)]
-pub struct RaycastCamera {
-    orientation: Vec2,
-    half_plane: f32,
-    n_rays: u32,
-}
-
-struct RayHit<'a> {
-    pos: Vec2,
-    perp_wall_dist: f32,
-    tile: &'a Tile,
-    tile_side: TileSides,
-}
-
-fn raycast<'a>(
-    tilemap: &'a TileMap,
-    origin: Vec2,
-    ray_dir: Vec2,
-    predicate: impl Fn(&Tile) -> bool,
-) -> Option<RayHit<'a>> {
-    let mut map_coords = (
-        (origin.x / TileMap::TILE_SIZE) as i32,
-        (origin.y / TileMap::TILE_SIZE) as i32,
-    );
-    let map_pos = Vec2::new(
-        map_coords.0 as f32 * TileMap::TILE_SIZE,
-        map_coords.1 as f32 * TileMap::TILE_SIZE,
-    );
-
-    let d_x = (1.0 / ray_dir.x).abs();
-    let d_y = (1.0 / ray_dir.y).abs();
-
-    let step = (ray_dir.x.signum() as i32, ray_dir.y.signum() as i32);
-
-    let mut side = {
-        let side_x = if ray_dir.x < 0.0 {
-            (origin.x - map_pos.x) * d_x
-        } else {
-            (map_pos.x + TileMap::TILE_SIZE - origin.x) * d_x
-        };
-        let side_y = if ray_dir.y < 0.0 {
-            (origin.y - map_pos.y) * d_y
-        } else {
-            (map_pos.y + TileMap::TILE_SIZE - origin.y) * d_y
-        };
-        Vec2::new(side_x, side_y)
-    };
-
-    loop {
-        let tile_side = {
-            if side.x < side.y {
-                side.x += d_x * TileMap::TILE_SIZE;
-                map_coords.0 += step.0;
-                TileSides::H
-            } else {
-                side.y += d_y * TileMap::TILE_SIZE;
-                map_coords.1 += step.1;
-                TileSides::V
-            }
-        };
-
-        let index = map_coords.1 as usize * tilemap.dimensions().x as usize + map_coords.0 as usize;
-        let tile = tilemap.get(index).expect("Out of bounds");
-
-        if predicate(tile) {
-            let perp_wall_dist = match tile_side {
-                TileSides::H => side.x - d_x * TileMap::TILE_SIZE,
-                TileSides::V => side.y - d_y * TileMap::TILE_SIZE,
-            };
-
-            let wall_x = origin.x + perp_wall_dist * ray_dir.x;
-            let wall_y = origin.y + perp_wall_dist * ray_dir.y;
-            // break Some(Vec2::new(wall_x, wall_y));
-            break Some(RayHit {
-                tile,
-                perp_wall_dist,
-                tile_side,
-                pos: Vec2::new(wall_x, wall_y),
-            });
-        }
-    }
-}
-
-impl RaycastCamera {
-    pub fn new(orientation: Vec2, fov: u32, n_rays: u32) -> Self {
-        let half_plane = (fov as f32).tan();
-        Self {
-            orientation,
-            half_plane,
-            n_rays,
-        }
-    }
-
-    pub fn direction(&self) -> Vec2 {
-        self.orientation
-    }
-
-    pub fn rotate_anticlockwise(&mut self, radians: f32) {
-        self.orientation.rotate(radians);
-    }
-    pub fn rotate_clockwise(&mut self, radians: f32) {
-        self.rotate_anticlockwise(-radians);
-    }
-
-    fn cast<'a, F>(
-        &self,
-        origin: Vec2,
-        tilemap: &'a TileMap,
-        predicate: F,
-    ) -> impl Iterator<Item = RayHit<'a>>
-    where
-        F: Fn(&Tile) -> bool + Copy,
-    {
-        let mut hits = vec![];
-
-        for ray_i in 0..self.n_rays {
-            let ray_dir = {
-                let camera_x = (2.0 * ray_i as f32 / self.n_rays as f32 - 1.0) * self.half_plane;
-
-                let plane =
-                    self.orientation + self.orientation.rotated_90_degrees_clockwise() * camera_x;
-                self.orientation + plane
-            };
-
-            let ray_hit = raycast(tilemap, origin, ray_dir, predicate).expect("Out of bounds");
-            hits.push(ray_hit);
-        }
-
-        hits.into_iter()
-    }
-}
+type ScreenVec2 = Vec2;
 
 pub struct GameWorld {
     player: Player,
@@ -162,26 +22,22 @@ pub struct GameWorld {
 }
 
 impl GameWorld {
-    pub fn new() -> Self {
-        // #[rustfmt::skip]
-        //  let tiles = {
-        //      use Tile::*;
-        //      vec![
-        //          W, R, R, B, B, B, R, R, R, W,
-        //          R, O, O, O, O, O, O, O, O, R,
-        //          W, W, W, O, G, W, W, O, O, W,
-        //          W, O, O, W, W, O, O, O, W, W,
-        //          W, O, O, W, W, O, W, W, W, W,
-        //          W, W, O, O, O, O, O, O, W, W,
-        //          W, W, O, W, O, O, O, O, W, W,
-        //          W, W, O, W, W, W, W, O, O, W,
-        //          W, W, O, O, O, O, O, O, O, W,
-        //          W, W, W, W, W, W, W, W, W, W,
-        //          ]
-        // };
-        //let tilemap = TileMap::new(tiles, (10, 10).into());
+    pub fn new(level_file_path: &str) -> Self {
+        //#[rustfmt::skip]
+        //let tiles =
+        //vec![
+        //    Tile::Green, Tile::Green, Tile::Green, Tile::Green, Tile::Green, Tile::Green, Tile::Green, Tile::Green,
+        //    Tile::White, Tile::Spawn, Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Red,
+        //    Tile::White, Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Red,
+        //    Tile::White, Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Red,
+        //    Tile::White, Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Red,
+        //    Tile::White, Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Red,
+        //    Tile::White, Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Air,   Tile::Goal,   Tile::Red,
+        //    Tile::Blue, Tile::Blue, Tile::Blue, Tile::Blue, Tile::Blue, Tile::Blue, Tile::Blue, Tile::Blue,
+        //];
 
-        let tilemap = TileMap::load_from_file("level.dat").expect("Invalid map file!!");
+        //let tilemap = TileMap::new(tiles, (8, 8));
+        let tilemap = TileMap::load_from_file(level_file_path).expect("Invalid map file!!");
 
         let player_spawn = tilemap.find_player_spawn().expect("No spawn point!!");
         let player = Player::new(player_spawn);
@@ -193,51 +49,54 @@ impl GameWorld {
         }
     }
 
-    fn project(&self, pos: Vec2, clip: &Rectangle) -> ScreenVec2 {
-        let world_size_x = (self.tilemap.dimensions().x as f32 * TileMap::TILE_SIZE) as f64;
-        let world_size_y = (self.tilemap.dimensions().y as f32 * TileMap::TILE_SIZE) as f64;
+    // TODO: This is the only place where i use f64's i need to think about this
+    fn project(&self, pos: Vec2, viewport: Rect) -> ScreenVec2 {
+        let world_size_x = (self.tilemap.dimensions().0 as f32 * TileMap::TILE_SIZE) as f64;
+        let world_size_y = (self.tilemap.dimensions().1 as f32 * TileMap::TILE_SIZE) as f64;
 
         let mut pos_x = pos.x as f64;
         let mut pos_y = pos.y as f64;
         pos_x /= world_size_x;
         pos_y /= world_size_y;
 
-        pos_y = 1.0 - pos_y; // flip y axis
+        //pos_y = 1.0 - pos_y; // flip y axis
 
-        pos_x = pos_x.mul_add(clip.width() as f64, clip.top_left().x as f64);
-        pos_y = pos_y.mul_add(clip.height() as f64, clip.top_left().y as f64);
+        pos_x *= viewport.w as f64;
+        pos_y *= viewport.h as f64;
 
         ScreenVec2::new(pos_x as f32, pos_y as f32)
     }
 
-    pub fn update(&mut self, delta_t: f32, keyboard_handler: &KeyboardHandler, _: &Mouse) {
+    pub fn update(&mut self, delta_t: f32, keyboard_handler: &sdl3::keyboard::KeyboardState) {
+        use sdl3::keyboard::Scancode;
         let input_direction = {
             let mut input_direction = Vec2::new(0.0, 0.0);
-            if keyboard_handler.is_key_down(VirtualKeyCode::W) {
+            if keyboard_handler.is_scancode_pressed(Scancode::W) {
                 input_direction += self.player.orientation();
             }
-            if keyboard_handler.is_key_down(VirtualKeyCode::S) {
+            if keyboard_handler.is_scancode_pressed(Scancode::S) {
                 input_direction -= self.player.orientation();
             }
-            if keyboard_handler.is_key_down(VirtualKeyCode::A) {
+            if keyboard_handler.is_scancode_pressed(Scancode::A) {
                 input_direction += self
                     .player
                     .ray_camera
-                    .orientation
+                    .orientation()
                     .rotated_90_degrees_counterclockwise();
             }
-            if keyboard_handler.is_key_down(VirtualKeyCode::D) {
+            if keyboard_handler.is_scancode_pressed(Scancode::D) {
                 input_direction += self
                     .player
                     .ray_camera
-                    .orientation
+                    .orientation()
                     .rotated_90_degrees_clockwise();
             }
             input_direction.normalized().unwrap_or(Vec2::new(0.0, 0.0))
         };
+        self.player.apply_force(input_direction * Player::SPEED);
 
         // Rotation
-        if keyboard_handler.is_key_down(VirtualKeyCode::Left) {
+        if keyboard_handler.is_scancode_pressed(Scancode::Left) {
             let mut angle = self.player.camera.y.atan2(self.player.camera.x);
             angle += PI / 2.0 * delta_t;
             self.player.camera = Vec2::new(angle.cos(), angle.sin());
@@ -247,7 +106,7 @@ impl GameWorld {
                 .ray_camera
                 .rotate_anticlockwise(PI / 2.0 * delta_t);
         }
-        if keyboard_handler.is_key_down(VirtualKeyCode::Right) {
+        if keyboard_handler.is_scancode_pressed(Scancode::Right) {
             let mut angle = self.player.camera.y.atan2(self.player.camera.x);
             angle -= PI / 2.0 * delta_t;
             self.player.camera = Vec2::new(angle.cos(), angle.sin());
@@ -256,140 +115,66 @@ impl GameWorld {
             self.player.ray_camera.rotate_clockwise(PI / 2.0 * delta_t);
         }
 
-        self.player.update(delta_t, input_direction);
+        if keyboard_handler.is_scancode_pressed(Scancode::V) {
+            println!("{:?}", self.player.ray_camera.orientation());
+        }
+
+        self.player.update(delta_t);
     }
 
-    // pub fn draw_topdown(
-    //     &self,
-    //     clip: Option<&Rectangle<i32>>,
-    //     helper: &mut WindowHelper,
-    //     graphics: &mut Graphics2D,
-    // ) {
-    //     let window_size = helper.get_size_pixels();
-    //     // Setup
-    //     graphics.set_clip(clip.cloned());
-    //     let clip = clip
-    //         .cloned()
-    //         .unwrap_or_else(|| Rectangle::new(Vector2::new(0, 0), window_size.into_i32()))
-    //         .into_f32();
-    //     //let offset = clip.top_left().into_f32();
-    //     graphics.clear_screen(Color::from_rgba(0.25, 0.25, 0.25, 1.0));
+    pub fn draw_topdown_dda<T: RenderTarget>(&self, canvas: &mut Canvas<T>) {
+        let viewport = canvas.viewport();
 
-    //     // Draw scene
+        //canvas.set_draw_color(Color::RGB(55, 55, 55));
+        canvas.set_draw_color(Color::BLACK);
+        canvas.clear();
 
-    //     // Draw tilemap
-    //     for (index, tile) in self.tilemap.iter().enumerate() {
-    //         let index = index as u32;
-    //         let x = (index % self.tilemap.dimensions().x) as f32 * TileMap::TILE_SIZE;
-    //         let y = (index / self.tilemap.dimensions().y) as f32 * TileMap::TILE_SIZE;
-
-    //         let top_left = self.project(Vec2::new(x, y), &clip);
-    //         let bottom_right = self.project(
-    //             Vec2::new(x, y) + Vec2::new(TileMap::TILE_SIZE, TileMap::TILE_SIZE),
-    //             &clip,
-    //         );
-
-    //         let rect = Rectangle::new(top_left, bottom_right);
-
-    //         let color = match tile {
-    //             Tile::O => Color::BLACK,
-    //             Tile::W => Color::WHITE,
-    //             Tile::R => Color::RED,
-    //             Tile::G => Color::GREEN,
-    //             Tile::B => Color::BLUE,
-    //         };
-
-    //         graphics.draw_rectangle(&rect, color);
-    //     }
-
-    //     // Player
-    //     let player_radius = clip.width() * clip.height() * 0.00001;
-    //     let player_position = self.project(self.player.position, &clip);
-    //     graphics.draw_circle(player_position, player_radius, Color::MAGENTA);
-
-    //     // Draw Camera
-    //     graphics.draw_line(
-    //         player_position,
-    //         player_position
-    //             + Vec2::new(self.player.camera.x, -self.player.camera.y) * player_radius * 1.25,
-    //         3.0,
-    //         Color::YELLOW,
-    //     );
-
-    //     let ray_collisions = self.player.cast(&self.tilemap);
-
-    //     for hit in ray_collisions {
-    //         graphics.draw_circle(
-    //             self.project(hit.pos, &clip),
-    //             5.0,
-    //             Color::from_gray(hit.dist / 800.0),
-    //         );
-    //     }
-    // }
-    pub fn draw_topdown_dda(
-        &self,
-        clip: Option<&Rectangle<i32>>,
-        helper: &mut WindowHelper,
-        graphics: &mut Graphics2D,
-    ) {
-        let window_size = helper.get_size_pixels();
-        // Setup
-        graphics.set_clip(clip.cloned());
-        let clip = clip
-            .cloned()
-            .unwrap_or_else(|| Rectangle::new(Vector2::new(0, 0), window_size.into_i32()))
-            .into_f32();
-        //let offset = clip.top_left().into_f32();
-        graphics.clear_screen(Color::from_rgba(0.25, 0.25, 0.25, 1.0));
-
-        // Draw scene
-
-        // Draw tilemap
         for (index, tile) in self.tilemap.iter().enumerate() {
-            let index = index as u32;
-            let x = (index % self.tilemap.dimensions().x) as f32 * TileMap::TILE_SIZE;
-            let y = (index / self.tilemap.dimensions().y) as f32 * TileMap::TILE_SIZE;
+            let tile_pos = self.tilemap.get_tile_pos(index);
 
-            let top_left = self.project(Vec2::new(x, y), &clip);
-            let bottom_right = self.project(
-                Vec2::new(x, y) + Vec2::new(TileMap::TILE_SIZE, TileMap::TILE_SIZE),
-                &clip,
-            );
+            let margin = Vec2::new(5.0, 5.0);
 
-            let margin = ScreenVec2::new(2.0, -2.0);
-            let rect = Rectangle::new(top_left + margin, bottom_right - margin);
+            let top_left_vw = self.project(tile_pos, viewport) + margin;
+            let tile_dimensions_vw = {
+                let bottom_right_vw = self.project(
+                    tile_pos + Vec2::new(TileMap::TILE_SIZE, TileMap::TILE_SIZE),
+                    viewport,
+                );
+
+                bottom_right_vw - top_left_vw - margin
+            };
 
             let color = match tile {
                 Tile::Air => Color::BLACK,
                 Tile::White => Color::WHITE,
                 Tile::Red => Color::RED,
-                Tile::Greem => Color::GREEN,
+                Tile::Green => Color::GREEN,
                 Tile::Blue => Color::BLUE,
                 Tile::Spawn => Color::YELLOW,
                 Tile::Goal => Color::CYAN,
             };
 
-            graphics.draw_rectangle(&rect, color);
+            // Draw Tile
+            canvas.set_draw_color(color);
+            let rect = Rect::new(
+                top_left_vw.x as i32,
+                top_left_vw.y as i32,
+                tile_dimensions_vw.x as u32,
+                tile_dimensions_vw.y as u32,
+            );
+
+            canvas.fill_rect(rect).expect("Could not draw point");
         }
 
-        // Player
-        let player_radius = clip.width() * clip.height() * 0.00001;
-        let player_pos = self.project(self.player.pos(), &clip);
-        graphics.draw_circle(player_pos, player_radius, Color::MAGENTA);
+        // Draw player
+        canvas.set_draw_color(Color::MAGENTA);
+        let rect = Rect::from_center(
+            self.project(self.player.pos(), viewport).into_sdl_point(),
+            20,
+            20,
+        );
+        canvas.fill_rect(rect).expect("Could not draw rectangle");
 
-        // Draw Camera orientation
-        {
-            let camera_orientation = ScreenVec2::new(
-                self.player.ray_camera.orientation.x,
-                -self.player.ray_camera.orientation.y,
-            );
-            graphics.draw_line(
-                player_pos,
-                player_pos + camera_orientation * 25.0,
-                2.0,
-                Color::WHITE,
-            );
-        }
         let ray_collisions =
             self.player
                 .ray_camera
@@ -398,95 +183,18 @@ impl GameWorld {
                 });
 
         for pos in ray_collisions {
-            graphics.draw_circle(self.project(pos.pos, &clip), 5.0, Color::CYAN);
+            canvas
+                .draw_point(self.project(pos.pos, viewport).into_sdl_point())
+                .expect("Could not draw point");
         }
     }
 
-    // pub fn draw_raycast_angle(
-    //     &self,
-    //     clip: Option<&Rectangle<i32>>,
-    //     helper: &mut WindowHelper,
-    //     graphics: &mut Graphics2D,
-    // ) {
-    //     let window_size = helper.get_size_pixels();
-    //     // Setup
-    //     graphics.set_clip(clip.cloned());
-    //     graphics.clear_screen(Color::from_rgba(0.0, 0.0, 1.0, 1.0));
-    //     let clip = clip
-    //         .cloned()
-    //         .unwrap_or_else(|| Rectangle::new(Vector2::new(0, 0), window_size.into_i32()));
-    //     let offset = clip.top_left().into_f32();
+    pub fn draw_raycast_dda<T: RenderTarget>(&self, canvas: &mut Canvas<T>) {
+        let viewport = canvas.viewport();
 
-    //     let ray_screen_width = clip.width() / Player::N_RAYS;
-    //     let ray_collisions = self.player.cast(&self.tilemap);
+        canvas.set_draw_color(Color::BLACK);
+        canvas.clear();
 
-    //     // let proj_plane_dist = (clip.width() as f32 / 2.0) / (Player::N_RAYS as f32 / 2.0).tan();
-    //     let screen_height = clip.height() as f32;
-    //     for (
-    //         index,
-    //         RayHitAngle {
-    //             pos: _,
-    //             dist,
-    //             side,
-    //             tile,
-    //         },
-    //     ) in ray_collisions.enumerate()
-    //     {
-    //         let index = index as i32;
-
-    //         let proj_dist = (clip.width() / 2) as f32 / (Player::FOV / 2.0).tan();
-    //         let wall_height = TileMap::TILE_SIZE * proj_dist / dist;
-    //         let rect = Rectangle::new(
-    //             speedy2d::dimen::Vec2::new(
-    //                 (index * ray_screen_width) as f32,
-    //                 screen_height / 2.0 - wall_height / 2.0,
-    //             ) + offset,
-    //             speedy2d::dimen::Vec2::new(
-    //                 ((index + 1) * ray_screen_width) as f32,
-    //                 screen_height / 2.0 + wall_height / 2.0,
-    //             ) + offset,
-    //         );
-
-    //         let shading: f32 = match side {
-    //             TileSides::V => 1.0,
-    //             TileSides::H => 0.5,
-    //         };
-
-    //         let color = match tile {
-    //             Tile::W => Color::WHITE,
-    //             Tile::R => Color::RED,
-    //             Tile::G => Color::GREEN,
-    //             Tile::B => Color::BLUE,
-    //             Tile::O => panic!(),
-    //         };
-
-    //         let color = Color::from_rgb(
-    //             color.r() * shading,
-    //             color.g() * shading,
-    //             color.b() * shading,
-    //         );
-
-    //         graphics.draw_rectangle(rect, color);
-    //     }
-    // }
-
-    pub fn draw_raycast_dda(
-        &self,
-        clip: Option<&Rectangle<i32>>,
-        helper: &mut WindowHelper,
-        graphics: &mut Graphics2D,
-    ) {
-        let window_size = helper.get_size_pixels();
-        // Setup
-        graphics.set_clip(clip.cloned());
-        // graphics.clear_screen(Color::from_rgba(0.0, 0.2, 0.8, 1.0));
-        graphics.clear_screen(Color::from_rgba(0.0, 0.0, 0.0, 1.0));
-        let clip = clip
-            .cloned()
-            .unwrap_or_else(|| Rectangle::new(Vector2::new(0, 0), window_size.into_i32()));
-        let offset = clip.top_left().into_f32();
-
-        let ray_screen_width = clip.width() as u32 / self.player.ray_camera.n_rays;
         let ray_collisions =
             self.player
                 .ray_camera
@@ -494,7 +202,8 @@ impl GameWorld {
                     !matches!(tile, Tile::Air)
                 });
 
-        let screen_height = clip.height() as f32;
+        let ray_width = (viewport.w as u32 / self.player.ray_camera.n_rays()) as f32;
+        let viewport_height = viewport.h as f32;
         for (
             index,
             RayHit {
@@ -505,17 +214,14 @@ impl GameWorld {
             },
         ) in ray_collisions.enumerate()
         {
-            let index = index as u32;
-            let wall_height = 3.0 * (screen_height) / perp_wall_dist;
-            let rect = Rectangle::new(
-                speedy2d::dimen::Vec2::new(
-                    (index * ray_screen_width) as f32,
-                    screen_height / 2.0 - wall_height / 2.0,
-                ) + offset,
-                speedy2d::dimen::Vec2::new(
-                    ((index + 1) * ray_screen_width) as f32,
-                    screen_height / 2.0 + wall_height / 2.0,
-                ) + offset,
+            let index = index as f32;
+            let wall_height = 3.0 * (viewport_height) / perp_wall_dist;
+
+            let rect = sdl3::rect::Rect::new(
+                (index * ray_width) as i32,
+                (viewport_height / 2.0 - wall_height / 2.0) as i32,
+                ray_width as u32,
+                wall_height as u32,
             );
 
             let axis_shading: f32 = match tile_side {
@@ -526,27 +232,22 @@ impl GameWorld {
             let color = match tile {
                 Tile::White => Color::WHITE,
                 Tile::Red => Color::RED,
-                Tile::Greem => Color::GREEN,
+                Tile::Green => Color::GREEN,
                 Tile::Blue => Color::BLUE,
-                Tile::Spawn => Color::from_rgba(1.0, 1.0, 0.0, 0.1),
-                Tile::Goal => Color::from_rgba(0.0, 1.0, 1.0, 0.1),
+                Tile::Spawn => Color::YELLOW,
+                Tile::Goal => Color::CYAN,
                 Tile::Air => panic!("Ray collided with an air tile?????"),
             };
 
             let dist_shading = 1.0 - (perp_wall_dist / (TileMap::TILE_SIZE * 19.5)).clamp(0.0, 1.0);
-            let color = Color::from_rgb(
-                color.r() * dist_shading * axis_shading,
-                color.g() * dist_shading * axis_shading,
-                color.b() * dist_shading * axis_shading,
+            let color = Color::RGB(
+                (color.r as f32 * dist_shading * axis_shading) as u8,
+                (color.g as f32 * dist_shading * axis_shading) as u8,
+                (color.b as f32 * dist_shading * axis_shading) as u8,
             );
 
-            graphics.draw_rectangle(rect, color);
+            canvas.set_draw_color(color);
+            canvas.fill_rect(rect).expect("Could not draw rect");
         }
-    }
-}
-
-impl Default for GameWorld {
-    fn default() -> Self {
-        Self::new()
     }
 }

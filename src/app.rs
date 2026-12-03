@@ -3,67 +3,96 @@ mod mouse;
 mod timer;
 
 use std::time::{Duration, Instant};
-use timer::{Timer, TimerPollResult};
 
-pub use keyboard_handler::KeyboardHandler;
-pub use mouse::Mouse;
+use sdl3::{EventPump, Sdl, event::Event, keyboard::KeyboardState, render::Canvas, video::Window};
+use timer::Timer;
 
-use crate::gameworld::GameWorld;
+use crate::{app::timer::TimerPollResult, gameworld::GameWorld};
 
-use speedy2d::{
-    Graphics2D,
-    dimen::Vector2,
-    shape::Rectangle,
-    window::{WindowHandler, WindowHelper, WindowStartupInfo},
-};
-
-pub struct Speedy2DApp {
-    fps: u32,
+pub struct SDLApp {
+    fps_cap: u32,
     draw_timer: Timer,
     update_timer: Timer,
     earlier: Instant,
-    keyboard_handler: KeyboardHandler,
-    mouse: Mouse,
+    sdl_context: Sdl,
+    canvas: Canvas<Window>,
+    event_pump: EventPump,
     game_world: GameWorld,
-    layout: u8,
 }
 
 type NextUpdateAt = Instant;
 
-impl Speedy2DApp {
-    const DEFAULT_FPS: u32 = 90;
-    const UPDATE_HZ: u32 = 30;
+impl SDLApp {
+    const UPDATE_HZ: u32 = 120;
 
-    pub fn new() -> Self {
-        let fps = Speedy2DApp::DEFAULT_FPS;
-        let draw_timer = Timer::new(fps as f32);
-        let update_timer = Timer::new(Speedy2DApp::UPDATE_HZ as f32);
-        let keyboard_handler = KeyboardHandler::new();
-        let mouse = Mouse::new();
-        let game_world = GameWorld::new();
+    pub fn new(fps_cap: u32, level_file_path: &str) -> anyhow::Result<Self> {
+        let sdl_context = sdl3::init()?;
+        let window = sdl_context
+            .video()?
+            .window("SDL Window", 1920, 1080)
+            .position_centered()
+            .build()?;
+        let event_pump = sdl_context.event_pump().expect("Could not get event_pump");
 
-        Self {
-            fps,
+        let canvas = window.into_canvas();
+        let draw_timer = Timer::new(fps_cap as f32);
+        let update_timer = Timer::new(SDLApp::UPDATE_HZ as f32);
+        let game_world = GameWorld::new(level_file_path);
+
+        Ok(Self {
+            fps_cap,
             draw_timer,
             update_timer,
             earlier: Instant::now(),
-            keyboard_handler,
-            mouse,
+            sdl_context,
+            canvas,
+            event_pump,
             game_world,
-            layout: 0,
-        }
+        })
     }
 
     pub fn change_fps(&mut self, new_fps: u32) {
-        self.fps = new_fps;
+        self.fps_cap = new_fps;
         self.draw_timer = Timer::new(new_fps as f32);
     }
 
-    fn update(&mut self) -> NextUpdateAt {
+    pub fn run_loop(&mut self) {
+        loop {
+            //let delta_ms = Instant::now().duration_since(self.earlier).as_millis() as f32;
+
+            // Handle keys
+            use sdl3::keyboard::Keycode::*;
+            for event in self.event_pump.poll_iter() {
+                match event {
+                    Event::Quit { .. }
+                    | Event::KeyDown {
+                        keycode: Some(Escape),
+                        ..
+                    } => return,
+                    _ => {}
+                }
+            }
+            let keyboard_state = sdl3::keyboard::KeyboardState::new(&self.event_pump);
+
+            // Handle game loops
+            let loops = [self.update(&keyboard_state), self.draw()];
+
+            let next_timer_at = *(loops
+                .iter()
+                .min()
+                .expect("Finding minimum of constant vector 'loops' "));
+
+            self.earlier = Instant::now();
+            // NOTE: <ROOM FOR OPTIMIZATION> This is inefficient. We know from loops which loop should be called next but
+            // we always run the update poll & then the draw poll anyway why not run the right loop
+            // now?? idc rn
+            std::thread::sleep(next_timer_at - Instant::now());
+        }
+    }
+
+    fn update(&mut self, keyboard_state: &KeyboardState) -> NextUpdateAt {
         match self.update_timer.poll() {
             TimerPollResult::Ready { delta_ms } => {
-                //Measures FPS. TODO: There should be a GameLoop struct with this info and the update/draw
-                //function
                 unsafe {
                     static FPS_INTERVAL_S: f32 = 5.0;
                     static mut UPDATE_TIME: f32 = 0.0;
@@ -81,8 +110,7 @@ impl Speedy2DApp {
                     }
                 }
 
-                self.game_world
-                    .update(delta_ms / 1000.0, &self.keyboard_handler, &self.mouse);
+                self.game_world.update(delta_ms / 1000.0, keyboard_state);
 
                 self.update_timer.reset();
                 Instant::now() + Duration::from_millis((1.0 / self.update_timer.hz_s()) as u64)
@@ -93,13 +121,9 @@ impl Speedy2DApp {
         }
     }
 
-    fn draw(&self, helper: &mut WindowHelper, graphics: &mut Graphics2D) -> NextUpdateAt {
-        let window_size = helper.get_size_pixels();
-
+    fn draw(&mut self) -> NextUpdateAt {
         match self.draw_timer.poll() {
             TimerPollResult::Ready { delta_ms } => {
-                //Measures FPS. TODO: There should be a GameLoop struct with this info and the update/draw
-                //function
                 unsafe {
                     static FPS_INTERVAL_S: f32 = 5.0;
                     static mut UPDATE_TIME: f32 = 0.0;
@@ -117,25 +141,9 @@ impl Speedy2DApp {
                     }
                 }
 
-                let left_clip = Rectangle::new(
-                    Vector2::new(0, 0),
-                    Vector2::new(window_size.x as i32 / 2, window_size.y as i32),
-                );
-                let right_clip = Rectangle::new(
-                    Vector2::new(window_size.x as i32 / 2, 0),
-                    Vector2::new(window_size.x as i32, window_size.y as i32),
-                );
-
-                if self.layout == 0 {
-                    self.game_world.draw_raycast_dda(None, helper, graphics);
-                } else if self.layout == 1 {
-                    self.game_world
-                        .draw_topdown_dda(Some(&left_clip), helper, graphics);
-                    self.game_world
-                        .draw_raycast_dda(Some(&right_clip), helper, graphics);
-                } else if self.layout == 2 {
-                    self.game_world.draw_topdown_dda(None, helper, graphics);
-                }
+                //self.game_world.draw_topdown_dda(&mut self.canvas);
+                self.game_world.draw_raycast_dda(&mut self.canvas);
+                self.canvas.present();
 
                 self.draw_timer.reset();
                 Instant::now() + Duration::from_millis((1.0 / self.update_timer.hz_s()) as u64)
@@ -144,71 +152,5 @@ impl Speedy2DApp {
                 Instant::now() + Duration::from_millis(ms_remaining as u64)
             }
         }
-    }
-}
-
-impl Default for Speedy2DApp {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl WindowHandler for Speedy2DApp {
-    fn on_start(&mut self, _helper: &mut WindowHelper, info: WindowStartupInfo) {
-        log::debug!("WindowInfo: {info:?}");
-    }
-
-    fn on_draw(&mut self, helper: &mut WindowHelper, graphics: &mut Graphics2D) {
-        let elapsed = Instant::now().duration_since(self.earlier).as_secs_f32();
-        self.earlier = Instant::now();
-
-        let loops = [self.update(), self.draw(helper, graphics)];
-
-        let next_timer_at = *loops
-            .iter()
-            .min()
-            .expect("Finding minimum of constant vector 'loops' ");
-
-        std::thread::sleep(next_timer_at - Instant::now());
-
-        graphics.set_clip(None);
-        helper.request_redraw();
-    }
-
-    fn on_keyboard_char(&mut self, _: &mut WindowHelper<()>, unicode_codepoint: char) {
-        if unicode_codepoint == 'm' {
-            self.layout += 1;
-            self.layout %= 3;
-            log::info!("Changed layout!: {}", self.layout);
-        }
-        if unicode_codepoint == 'v' {
-            self.fps %= 1000;
-            self.fps += 100;
-            self.draw_timer = Timer::new(self.fps as f32);
-        }
-    }
-
-    // TODO: Virtual keycodes are shit.
-    fn on_key_down(
-        &mut self,
-        _: &mut WindowHelper<()>,
-        virtual_key_code: Option<speedy2d::window::VirtualKeyCode>,
-        _: speedy2d::window::KeyScancode,
-    ) {
-        self.keyboard_handler
-            .keydown(virtual_key_code.expect("Unknown virtual_key_code"));
-    }
-    fn on_key_up(
-        &mut self,
-        _: &mut WindowHelper<()>,
-        virtual_key_code: Option<speedy2d::window::VirtualKeyCode>,
-        _: speedy2d::window::KeyScancode,
-    ) {
-        self.keyboard_handler
-            .keyup(virtual_key_code.expect("unknown virtual_key_code"));
-    }
-
-    fn on_mouse_move(&mut self, _: &mut WindowHelper<()>, position: speedy2d::dimen::Vec2) {
-        self.mouse.update(position);
     }
 }

@@ -11,14 +11,8 @@ impl Vec2 {
         Self { x, y }
     }
 
-    pub fn copy_speedy2d(v: &speedy2d::dimen::Vec2) -> Self {
-        Self { x: v.x, y: v.y }
-    }
-    pub fn into_speedy2d(self) -> speedy2d::dimen::Vec2 {
-        speedy2d::dimen::Vec2 {
-            x: self.x,
-            y: self.y,
-        }
+    pub fn into_sdl_point(self) -> sdl3::rect::Point {
+        sdl3::rect::Point::new(self.x as i32, self.y as i32)
     }
 
     pub fn into_u32(self) -> speedy2d::dimen::Vector2<u32> {
