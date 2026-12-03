@@ -6,6 +6,7 @@ pub struct RaycastCamera {
     orientation: Vec2,
     half_plane: f32,
     n_rays: u32,
+    pitch_angle: Vec2,
 }
 
 pub struct RayHit<'a> {
@@ -22,6 +23,7 @@ impl RaycastCamera {
             orientation,
             half_plane,
             n_rays,
+            pitch_angle: Vec2::new(1.0, 0.0),
         }
     }
 
@@ -37,11 +39,25 @@ impl RaycastCamera {
         self.orientation
     }
 
+    pub fn pitch_angle(&self) -> Vec2 {
+        self.pitch_angle
+    }
+
     pub fn rotate_anticlockwise(&mut self, radians: f32) {
         self.orientation.rotate(radians);
     }
     pub fn rotate_clockwise(&mut self, radians: f32) {
         self.rotate_anticlockwise(-radians);
+    }
+
+    pub fn add_pitch(&mut self, radians: f32) {
+        let mut new_angle = self.pitch_angle.rotated(radians);
+        if new_angle.x < 0.0 {
+            return;
+        }
+        new_angle.y = new_angle.y.clamp(-0.75, 0.75);
+
+        self.pitch_angle = new_angle;
     }
 
     pub fn cast<'a, F>(
@@ -63,7 +79,8 @@ impl RaycastCamera {
                 self.orientation + plane
             };
 
-            let ray_hit = raycast(tilemap, origin, ray_dir, predicate).expect("Out of bounds");
+            let ray_hit =
+                raycast_until(tilemap, origin, ray_dir, predicate).expect("Out of bounds");
             hits.push(ray_hit);
         }
 
@@ -71,7 +88,7 @@ impl RaycastCamera {
     }
 }
 
-fn raycast<'a>(
+pub fn raycast_until<'a>(
     tilemap: &'a TileMap,
     origin: Vec2,
     ray_dir: Vec2,

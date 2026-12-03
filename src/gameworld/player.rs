@@ -2,12 +2,12 @@ use std::f32::consts::PI;
 
 use crate::vec2::Vec2;
 
-use crate::gameworld::RaycastCamera;
+use crate::gameworld::{RaycastCamera, TileMap};
 
 #[derive(Debug)]
 pub struct Player {
     pos: Vec2,
-    pub velocity: Vec2,
+    velocity: Vec2,
     ray_camera: RaycastCamera,
 }
 
@@ -52,9 +52,21 @@ impl Player {
     pub fn rotate_counterclockwise(&mut self, radians: f32) {
         self.ray_camera.rotate_anticlockwise(radians);
     }
+    pub fn add_pitch(&mut self, radians: f32) {
+        self.ray_camera.add_pitch(radians);
+    }
 
-    pub fn update(&mut self, delta_t: f32) {
-        self.pos += self.velocity * delta_t;
+    pub fn update(&mut self, delta_t: f32, tilemap: &TileMap) {
+        let new_pos = self.pos + self.velocity * delta_t;
+
+        // TODO: Create actual collisions with raycasts
+        let tile = tilemap
+            .get_tile_from_world_coords((new_pos / TileMap::TILE_SIZE).into_u32())
+            .expect("Walked into the void");
+
+        if tile.is_walkable() {
+            self.pos = new_pos;
+        }
         self.velocity = Vec2::new(0.0, 0.0);
     }
 }

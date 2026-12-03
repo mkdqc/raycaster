@@ -14,6 +14,9 @@ impl Vec2 {
     pub fn into_sdl_point(self) -> sdl3::rect::Point {
         sdl3::rect::Point::new(self.x as i32, self.y as i32)
     }
+    pub fn into_u32(self) -> (u32, u32) {
+        (self.x as u32, self.y as u32)
+    }
 
     pub fn mag_sq(&self) -> f32 {
         self.x * self.x + self.y * self.y

@@ -2,10 +2,18 @@ mod timer;
 
 use std::time::{Duration, Instant};
 
-use sdl3::{EventPump, Sdl, event::Event, keyboard::KeyboardState, render::Canvas, video::Window};
+use sdl3::{
+    EventPump, Sdl, event::Event, keyboard::KeyboardState, mouse::RelativeMouseState,
+    render::Canvas, video::Window,
+};
 use timer::Timer;
 
-use crate::{app::timer::TimerPollResult, gameworld::GameWorld};
+use crate::{app::timer::TimerPollResult, gameworld::GameWorld, vec2::Vec2};
+
+enum Layout {
+    Topdown,
+    Raycast,
+}
 
 pub struct SDLApp {
     fps_cap: f32,
@@ -19,6 +27,7 @@ pub struct SDLApp {
     sdl_context: Sdl,
     canvas: Canvas<Window>,
     event_pump: EventPump,
+    layout: Layout,
     game_world: GameWorld,
 }
 
@@ -37,14 +46,20 @@ impl SDLApp {
         let last_update_loop_at = Instant::now();
 
         let sdl_context = sdl3::init()?;
-        let canvas = sdl_context
+        let mut canvas = sdl_context
             .video()?
             .window("SDL Window", 1920, 1080)
+            .input_grabbed()
             .position_centered()
             .resizable()
             .build()?
             .into_canvas();
+        unsafe {
+            let window = canvas.window_mut().raw();
+            sdl3::sys::mouse::SDL_SetWindowRelativeMouseMode(window, true);
+        }
         let event_pump = sdl_context.event_pump().expect("Could not get event_pump");
+        let layout = Layout::Raycast;
 
         let game_world = GameWorld::new(level_file_path);
 
@@ -60,39 +75,68 @@ impl SDLApp {
             sdl_context,
             canvas,
             event_pump,
+            layout,
 
             game_world,
         })
     }
 
-    pub fn change_fps(&mut self, new_fps: u32) {
-        self.fps_cap = new_fps as f32;
-        self.draw_timer = Timer::new(new_fps as f32);
+    pub fn change_fps(&mut self, new_fps: f32) {
+        self.fps_cap = new_fps;
+        self.draw_timer = Timer::new(new_fps);
+    }
+
+    pub fn set_relative_mouse_mode(&mut self, state: bool) {
+        self.sdl_context
+            .mouse()
+            .set_relative_mouse_mode(self.canvas.window_mut(), state);
+    }
+
+    pub fn toggle_layout(&mut self) {
+        match self.layout {
+            Layout::Raycast => {
+                self.layout = Layout::Topdown;
+                self.set_relative_mouse_mode(false);
+            }
+            Layout::Topdown => {
+                self.layout = Layout::Raycast;
+                self.set_relative_mouse_mode(true);
+            }
+        }
     }
 
     pub fn run_loop(&mut self) {
         loop {
+            let viewport = self.canvas.viewport();
             let _delta_ms = Instant::now()
                 .duration_since(self.last_sdl_loop_at)
                 .as_millis() as f32;
 
             // Handle keys
             use sdl3::keyboard::Keycode::*;
-            for event in self.event_pump.poll_iter() {
+            while let Some(event) = self.event_pump.poll_event() {
                 match event {
                     Event::Quit { .. }
                     | Event::KeyDown {
                         keycode: Some(Escape),
                         ..
                     } => return,
+                    Event::KeyDown {
+                        keycode: Some(Tab), ..
+                    } => self.toggle_layout(),
+                    Event::KeyDown {
+                        keycode: Some(V), ..
+                    } => {
+                        self.fps_cap = (self.fps_cap + 100.0) % 600.0;
+                        self.change_fps(self.fps_cap)
+                    }
                     _ => {}
                 }
             }
-            let keyboard_state = sdl3::keyboard::KeyboardState::new(&self.event_pump);
 
             // Handle game loops
 
-            let loops = [self.update(&keyboard_state), self.draw()];
+            let loops = [self.update(), self.draw()];
 
             let next_timer_at = *(loops
                 .iter()
@@ -107,7 +151,7 @@ impl SDLApp {
         }
     }
 
-    fn update(&mut self, keyboard_state: &KeyboardState) -> NextUpdateAt {
+    fn update(&mut self) -> NextUpdateAt {
         match self.update_timer.poll() {
             TimerPollResult::Ready { delta_ms } => {
                 self.last_update_loop_at = Instant::now();
@@ -115,7 +159,11 @@ impl SDLApp {
                     .duration_since(self.last_update_loop_at)
                     .as_millis() as f32;
 
-                self.game_world.update(delta_ms / 1000.0, keyboard_state);
+                self.game_world.update(
+                    delta_ms / 1000.0,
+                    &sdl3::keyboard::KeyboardState::new(&self.event_pump),
+                    &sdl3::mouse::RelativeMouseState::new(&self.event_pump),
+                );
 
                 self.update_timer.reset();
                 Instant::now() + Duration::from_secs_f32(1.0 / self.update_timer.hz_s())
@@ -129,12 +177,11 @@ impl SDLApp {
     fn draw(&mut self) -> NextUpdateAt {
         match self.draw_timer.poll() {
             TimerPollResult::Ready { delta_ms: _ } => {
+                // TODO: Timers should really handle this on their own
                 let delta_s = Instant::now()
                     .duration_since(self.last_draw_loop_at)
                     .as_secs_f32();
                 self.last_draw_loop_at = Instant::now();
-
-                // TODO: Timers should really handle this on their own
                 static mut CUMULATED_DELTA: f32 = 0.0;
                 unsafe {
                     CUMULATED_DELTA += delta_s;
@@ -143,9 +190,12 @@ impl SDLApp {
                         CUMULATED_DELTA = 0.0;
                     }
                 }
+                //^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-                //self.game_world.draw_topdown_dda(&mut self.canvas);
-                self.game_world.draw_raycast_dda(&mut self.canvas);
+                match self.layout {
+                    Layout::Topdown => self.game_world.draw_topdown_dda(&mut self.canvas),
+                    Layout::Raycast => self.game_world.draw_raycast_dda(&mut self.canvas),
+                }
                 self.canvas.present();
 
                 self.draw_timer.reset();

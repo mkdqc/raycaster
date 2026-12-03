@@ -2,6 +2,8 @@ mod player;
 mod tilemap;
 
 pub use player::Player;
+use sdl3::keyboard::KeyboardState;
+use sdl3::mouse::RelativeMouseState;
 use sdl3::pixels::Color;
 use sdl3::rect::Rect;
 use sdl3::render::Canvas;
@@ -67,7 +69,12 @@ impl GameWorld {
         ScreenVec2::new(pos_x as f32, pos_y as f32)
     }
 
-    pub fn update(&mut self, delta_t: f32, keyboard_handler: &sdl3::keyboard::KeyboardState) {
+    pub fn update(
+        &mut self,
+        delta_t: f32,
+        keyboard_handler: &KeyboardState,
+        rel_mouse_state: &RelativeMouseState,
+    ) {
         use sdl3::keyboard::Scancode;
         let input_direction = {
             let mut input_direction = Vec2::new(0.0, 0.0);
@@ -90,17 +97,31 @@ impl GameWorld {
         };
         self.player.apply_force(input_direction * Player::SPEED);
 
-        // Rotation
+        // Keyboard Rotation
         if keyboard_handler.is_scancode_pressed(Scancode::Left) {
-            // ------ //
             self.player.rotate_counterclockwise(PI / 2.0 * delta_t);
         }
         if keyboard_handler.is_scancode_pressed(Scancode::Right) {
-            // ------ //
             self.player.rotate_clockwise(PI / 2.0 * delta_t);
         }
 
-        self.player.update(delta_t);
+        // Keyboard Pitch
+        if keyboard_handler.is_scancode_pressed(Scancode::Up) {
+            self.player.add_pitch(PI / 2.0 * delta_t);
+        }
+        if keyboard_handler.is_scancode_pressed(Scancode::Down) {
+            self.player.add_pitch(-PI / 2.0 * delta_t);
+        }
+
+        // Mouse Rotation
+        let sensibility = 0.01; // pixels per radians
+        let horizontal_camera_movement = rel_mouse_state.x() * PI / 2.0 * delta_t * sensibility;
+        let vertical_camera_movement = rel_mouse_state.y() * PI / 2.0 * delta_t * sensibility;
+        //println!("{horizontal_camera_movement} :: {vertical_camera_movement}");
+        self.player.rotate_clockwise(horizontal_camera_movement);
+        self.player.add_pitch(-vertical_camera_movement);
+
+        self.player.update(delta_t, &self.tilemap);
     }
 
     pub fn draw_topdown_dda<T: RenderTarget>(&self, canvas: &mut Canvas<T>) {
@@ -202,7 +223,8 @@ impl GameWorld {
             let wall_height = focal_length * TileMap::TILE_SIZE / perp_wall_dist;
 
             let rect_x = index * ray_width;
-            let rect_y = viewport_height / 2.0 - wall_height / 2.0;
+            let rect_y = viewport_height / 2.0 - wall_height / 2.0
+                + self.player.ray_camera().pitch_angle().y * viewport_height;
             let rect = sdl3::rect::Rect::new(
                 rect_x as i32,
                 rect_y as i32,

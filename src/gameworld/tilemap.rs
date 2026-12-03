@@ -27,8 +27,7 @@ pub struct TileMap {
 }
 
 impl Tile {
-    #[allow(dead_code)]
-    fn is_walkable(&self) -> bool {
+    pub fn is_walkable(&self) -> bool {
         use Tile::*;
         match self {
             Air => true,
