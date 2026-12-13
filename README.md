@@ -2,6 +2,8 @@
 
 A very simple raycaster written in Rust with SDL3. It accepts .ppm p3 files as levels. The pixels of the image are interpreted as follow.
 
+![raycast](images/preview.png)
+
 Black  (0, 0, 0) - Air
 Red    (1, 0, 0) - Red wall
 Green  (0, 1, 0) - Green wall
